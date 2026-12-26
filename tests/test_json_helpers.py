@@ -1,0 +1,33 @@
+import json
+
+import pytest
+
+from SimplerLLM.tools.json_helpers import extract_json_from_text
+
+
+@pytest.mark.unit
+def test_fenced_json_keeps_braces_and_escaped_quotes_in_strings():
+    payload = {"snippet": 'print("}")', "path": r"docs\{draft", "count": 2}
+    text = f"Here is the answer:\n```json\n{json.dumps(payload)}\n```"
+
+    assert extract_json_from_text(text) == [payload]
+
+
+@pytest.mark.unit
+def test_embedded_objects_do_not_emit_their_children_as_extra_results():
+    first = {"rows": [{"id": 1}, {"id": 2}]}
+    second = {"rows": [{"id": 3}]}
+    text = f"First: {json.dumps(first)}\nSecond: {json.dumps(second)}"
+
+    assert extract_json_from_text(text) == [first, second]
+
+
+@pytest.mark.unit
+def test_invalid_braces_do_not_hide_a_later_object():
+    assert extract_json_from_text('Use {name} in {"name": "Jane"}') == [{"name": "Jane"}]
+    assert extract_json_from_text("Use {name}") is None
+
+
+@pytest.mark.unit
+def test_truncated_parent_does_not_turn_its_child_into_a_result():
+    assert extract_json_from_text('Answer: {"parent": {"id": 1}') is None
