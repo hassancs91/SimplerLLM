@@ -62,6 +62,32 @@ def convert_pydantic_to_json(model_instance):
 
     
 
+def _skip_invalid_object(text, start):
+    """Skip children of a rejected object without decoding them as answers."""
+    depth = 1
+    quoted = escaped = False
+    fallback = None
+    for pos in range(start + 1, len(text)):
+        char = text[pos]
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif quoted:
+            # A broken quote can hide the boundary before a separate answer.
+            if char == "}" and depth == 1 and fallback is None:
+                fallback = pos + 1
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+    return fallback if quoted and fallback is not None else len(text)
+
+
 def extract_json_from_text(text_response):
     """
     Extracts JSON objects from text. First tries to parse the entire text as JSON,
@@ -86,9 +112,8 @@ def extract_json_from_text(text_response):
     while start != -1:
         try:
             obj, end = decoder.raw_decode(text_response, start)
-        except json.JSONDecodeError as error:
-            # Skip the parsed prefix so a truncated parent cannot yield its children.
-            end = max(start + 1, error.pos)
+        except json.JSONDecodeError:
+            end = _skip_invalid_object(text_response, start)
         else:
             json_objects.append(obj)
         start = text_response.find("{", end)

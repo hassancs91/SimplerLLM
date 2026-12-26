@@ -31,3 +31,15 @@ def test_invalid_braces_do_not_hide_a_later_object():
 @pytest.mark.unit
 def test_truncated_parent_does_not_turn_its_child_into_a_result():
     assert extract_json_from_text('Answer: {"parent": {"id": 1}') is None
+
+
+@pytest.mark.unit
+def test_rejected_parent_does_not_promote_a_later_child():
+    text = 'Answer: {"parent": invalid, "child": {"id": 1}}'
+    assert extract_json_from_text(text) is None
+
+
+@pytest.mark.unit
+def test_broken_quote_does_not_hide_a_separate_answer():
+    text = 'Broken {"note": "oops } Answer: {"id": 1}'
+    assert extract_json_from_text(text) == [{"id": 1}]
