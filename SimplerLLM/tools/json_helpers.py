@@ -1,5 +1,5 @@
-import re
 import json
+import re
 from decimal import Decimal
 from typing import Type, get_type_hints, List, get_origin, get_args, Union, Dict, Any, Literal, Set, FrozenSet, Tuple
 from enum import Enum
@@ -63,10 +63,43 @@ def convert_pydantic_to_json(model_instance):
 
     
 
+def _skip_invalid_object(text, start, recovering):
+    """Skip children of a rejected object without decoding them as answers."""
+    depth = 1
+    quoted = escaped = False
+    fallback = None
+    for pos in range(start + 1, len(text)):
+        char = text[pos]
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            # Escaped quotes in malformed prose cannot open a JSON string.
+            escaped = quoted or text.startswith('"', pos + 1)
+        elif char == '"':
+            quoted = not quoted
+        elif quoted:
+            # A broken quote can hide the boundary before a separate answer.
+            if char == "}" and depth == 1 and fallback is None:
+                # Once an unmatched quote has taken us to EOF, never scan
+                # that suffix again to confirm another possible boundary.
+                if recovering:
+                    return pos + 1, True
+                fallback = pos + 1
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return pos + 1, recovering
+    if quoted and fallback is not None:
+        return fallback, True
+    return len(text), recovering
+
+
 def extract_json_from_text(text_response):
     """
     Extracts JSON objects from text. First tries to parse the entire text as JSON,
-    then falls back to regex-based extraction if that fails.
+    then looks for complete objects embedded in surrounding text.
     
     Args:
         text_response (str): Text that may contain JSON objects
@@ -79,54 +112,29 @@ def extract_json_from_text(text_response):
         json_obj = json.loads(text_response)
         return [json_obj]  # Return as a list to maintain compatibility
     except json.JSONDecodeError:
-        # If direct parsing fails, fall back to extraction
-        pattern = r'\{.*?\}'
-        matches = re.finditer(pattern, text_response, re.DOTALL)
-        json_objects = []
+        pass
 
-        for match in matches:
-            json_str = __json_extend_search(text_response, match.span())
+    decoder = json.JSONDecoder()
+    # Constructing JSONDecodeError counts lines from the start of the input.
+    # Avoid that prefix scan for fragments that cannot start a JSON object.
+    object_start = re.compile(r'\{[ \t\r\n]*["}]')
+    json_objects = []
+    recovering = False
+    start = text_response.find("{")
+    while start != -1:
+        if object_start.match(text_response, start):
             try:
-                json_obj = json.loads(json_str)
-                json_objects.append(json_obj)
+                obj, end = decoder.raw_decode(text_response, start)
             except json.JSONDecodeError:
-                # Try with the deprecated method as a last resort
-                try:
-                    json_str = __extend_search_deprecated(text_response, match.span())
-                    json_obj = json.loads(json_str)
-                    json_objects.append(json_obj)
-                except json.JSONDecodeError:
-                    continue
+                pass
+            else:
+                json_objects.append(obj)
+                start = text_response.find("{", end)
+                continue
+        end, recovering = _skip_invalid_object(text_response, start, recovering)
+        start = text_response.find("{", end)
 
-        return json_objects if json_objects else None
-
-
-def __json_extend_search(text, span):
-    start, end = span
-    nest_count = 1  # Starts with 1 since we know '{' is at the start position
-    for i in range(end, len(text)):
-        if text[i] == '{':
-            nest_count += 1
-        elif text[i] == '}':
-            nest_count -= 1
-            if nest_count == 0:
-                return text[start:i+1]
-    return text[start:end] 
-
-
-
-def __extend_search_deprecated(text, span):
-    # Extend the search to try to capture nested structures
-    start, end = span
-    nest_count = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            nest_count += 1
-        elif text[i] == "}":
-            nest_count -= 1
-            if nest_count == 0:
-                return text[start : i + 1]
-    return text[start:end]
+    return json_objects or None
 
 
 def validate_json_with_pydantic_model(model_class, json_data):
@@ -223,8 +231,6 @@ def try_auto_wrap_for_nested_model(model_class: Type[BaseModel], json_data: list
         working_data = json_data[0]
 
     # First try validation - if at least one item validates, use it
-    # This handles the case where extract_json_from_text extracts both
-    # the outer wrapper AND inner objects from pretty-printed JSON
     validated, errors = validate_json_with_pydantic_model(model_class, working_data)
     if validated:
         # At least one item validated - return only the validated items
