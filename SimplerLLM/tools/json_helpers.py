@@ -1,4 +1,5 @@
 import json
+import re
 from decimal import Decimal
 from typing import Type, get_type_hints, List, get_origin, get_args, Union, Dict, Any, Literal, Set, FrozenSet, Tuple
 from enum import Enum
@@ -62,7 +63,7 @@ def convert_pydantic_to_json(model_instance):
 
     
 
-def _skip_invalid_object(text, start):
+def _skip_invalid_object(text, start, recovering):
     """Skip children of a rejected object without decoding them as answers."""
     depth = 1
     quoted = escaped = False
@@ -71,21 +72,28 @@ def _skip_invalid_object(text, start):
         char = text[pos]
         if escaped:
             escaped = False
-        elif quoted and char == "\\":
-            escaped = True
+        elif char == "\\":
+            # Escaped quotes in malformed prose cannot open a JSON string.
+            escaped = quoted or text.startswith('"', pos + 1)
         elif char == '"':
             quoted = not quoted
         elif quoted:
             # A broken quote can hide the boundary before a separate answer.
             if char == "}" and depth == 1 and fallback is None:
+                # Once an unmatched quote has taken us to EOF, never scan
+                # that suffix again to confirm another possible boundary.
+                if recovering:
+                    return pos + 1, True
                 fallback = pos + 1
         elif char == "{":
             depth += 1
         elif char == "}":
             depth -= 1
             if depth == 0:
-                return pos + 1
-    return fallback if quoted and fallback is not None else len(text)
+                return pos + 1, recovering
+    if quoted and fallback is not None:
+        return fallback, True
+    return len(text), recovering
 
 
 def extract_json_from_text(text_response):
@@ -107,15 +115,23 @@ def extract_json_from_text(text_response):
         pass
 
     decoder = json.JSONDecoder()
+    # Constructing JSONDecodeError counts lines from the start of the input.
+    # Avoid that prefix scan for fragments that cannot start a JSON object.
+    object_start = re.compile(r'\{[ \t\r\n]*["}]')
     json_objects = []
+    recovering = False
     start = text_response.find("{")
     while start != -1:
-        try:
-            obj, end = decoder.raw_decode(text_response, start)
-        except json.JSONDecodeError:
-            end = _skip_invalid_object(text_response, start)
-        else:
-            json_objects.append(obj)
+        if object_start.match(text_response, start):
+            try:
+                obj, end = decoder.raw_decode(text_response, start)
+            except json.JSONDecodeError:
+                pass
+            else:
+                json_objects.append(obj)
+                start = text_response.find("{", end)
+                continue
+        end, recovering = _skip_invalid_object(text_response, start, recovering)
         start = text_response.find("{", end)
 
     return json_objects or None

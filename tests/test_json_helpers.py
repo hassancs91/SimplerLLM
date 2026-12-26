@@ -43,3 +43,12 @@ def test_rejected_parent_does_not_promote_a_later_child():
 def test_broken_quote_does_not_hide_a_separate_answer():
     text = 'Broken {"note": "oops } Answer: {"id": 1}'
     assert extract_json_from_text(text) == [{"id": 1}]
+
+
+@pytest.mark.unit
+def test_repeated_broken_fragments_preserve_only_the_separate_answer():
+    fragments = r'{\"note\": \"oops }} ' * 128
+    answer = 'Final: {"id": 1}'
+    truncated = 'Next: {"note": "}", "child": {"id": 2}'
+    assert extract_json_from_text(fragments) is None
+    assert extract_json_from_text(fragments + answer + truncated) == [{"id": 1}]
